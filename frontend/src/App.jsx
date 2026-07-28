@@ -8,6 +8,7 @@ function App() {
   const [destination, setDestination] = useState("");
   const [days, setDays] = useState("");
   const [interests, setInterests] = useState("");
+  const [mustInclude, setMustInclude] = useState("");
   const [trips, setTrips] = useState([]);
   const [selectedTrip, setSelectedTrip] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -15,10 +16,94 @@ function App() {
   const [searchTerm, setSearchTerm] = useState("");
   const [activeDay, setActiveDay] = useState(0);
 
+  // States for Editing Activities
+  const [editingActivityIndex, setEditingActivityIndex] = useState(null);
+  const [editingActivityText, setEditingActivityText] = useState("");
+  const [newActivityText, setNewActivityText] = useState("");
+  const [isAddingActivity, setIsAddingActivity] = useState(false);
+
+  // States for Editing/Regenerating Itinerary Metadata
+  const [isEditingMetadata, setIsEditingMetadata] = useState(false);
+  const [editDestination, setEditDestination] = useState("");
+  const [editDays, setEditDays] = useState("");
+  const [editInterests, setEditInterests] = useState("");
+  const [editMustInclude, setEditMustInclude] = useState("");
+  const [isRegenerating, setIsRegenerating] = useState(false);
+
+  // Recommendations States
+  const [recommendations, setRecommendations] = useState([]);
+  const [recsLoading, setRecsLoading] = useState(false);
+  const [recsError, setRecsError] = useState(null);
+
   // Fetch saved trips on component mount
   useEffect(() => {
     fetchTrips();
   }, []);
+
+  // Sync edit form with selected trip and fetch recommendations
+  useEffect(() => {
+    if (selectedTrip) {
+      setEditDestination(selectedTrip.destination || "");
+      setEditDays(selectedTrip.days || "");
+      setEditInterests(selectedTrip.interests || "");
+      setEditMustInclude(selectedTrip.must_include || "");
+      setIsEditingMetadata(false);
+      setEditingActivityIndex(null);
+      setIsAddingActivity(false);
+      fetchRecommendations(selectedTrip.id);
+    } else {
+      setRecommendations([]);
+    }
+  }, [selectedTrip?.id]);
+
+  async function fetchRecommendations(tripId) {
+    setRecsLoading(true);
+    setRecsError(null);
+    try {
+      const res = await axios.get(`${API_BASE}/trips/${tripId}/recommendations`);
+      setRecommendations(res.data.recommendations || []);
+    } catch (err) {
+      console.error("Error fetching recommendations:", err);
+      setRecsError("Could not load local recommendations.");
+    } finally {
+      setRecsLoading(false);
+    }
+  }
+
+  async function handleAddRecommendationToDay(rec, dayIndex) {
+    const updatedTrip = { ...selectedTrip };
+    const itinerary = getDaysList();
+    const dayPlan = itinerary[dayIndex];
+    if (dayPlan) {
+      if (!Array.isArray(dayPlan.activities)) {
+        dayPlan.activities = [];
+      }
+      dayPlan.activities.push(`${rec.name} (${rec.tag}) - ${rec.description}`);
+    }
+
+    if (Array.isArray(updatedTrip.plan)) {
+      updatedTrip.plan = itinerary;
+    } else if (updatedTrip.plan.plan) {
+      updatedTrip.plan.plan = itinerary;
+    } else if (updatedTrip.plan.itinerary) {
+      updatedTrip.plan.itinerary = itinerary;
+    }
+
+    try {
+      await axios.put(`${API_BASE}/trips/${selectedTrip.id}`, {
+        destination: updatedTrip.destination,
+        days: updatedTrip.days,
+        interests: updatedTrip.interests,
+        must_include: updatedTrip.must_include || "",
+        plan: updatedTrip.plan
+      });
+      setSelectedTrip(updatedTrip);
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error adding recommendation to day:", err);
+      setError("Failed to add recommendation to day.");
+    }
+  }
 
   async function fetchTrips() {
     try {
@@ -49,7 +134,8 @@ function App() {
       const res = await axios.post(`${API_BASE}/plan`, {
         destination,
         days: Number(days),
-        interests
+        interests,
+        must_include: mustInclude
       });
       // The API returns the saved trip including ID
       setSelectedTrip(res.data);
@@ -59,6 +145,7 @@ function App() {
       setDestination("");
       setDays("");
       setInterests("");
+      setMustInclude("");
       
       // Refresh sidebar list
       await fetchTrips();
@@ -68,6 +155,177 @@ function App() {
       setError(errMsg);
     } finally {
       setLoading(false);
+    }
+  }
+
+  // --- Plan Editing and Custom Place Additions ---
+  async function handleSaveActivityEdit(activityIndex) {
+    if (!editingActivityText.trim()) return;
+
+    const updatedTrip = { ...selectedTrip };
+    const itinerary = getDaysList();
+    const dayPlan = itinerary[activeDay];
+    if (dayPlan && Array.isArray(dayPlan.activities)) {
+      dayPlan.activities[activityIndex] = editingActivityText.trim();
+    }
+
+    if (Array.isArray(updatedTrip.plan)) {
+      updatedTrip.plan = itinerary;
+    } else if (updatedTrip.plan.plan) {
+      updatedTrip.plan.plan = itinerary;
+    } else if (updatedTrip.plan.itinerary) {
+      updatedTrip.plan.itinerary = itinerary;
+    }
+
+    try {
+      await axios.put(`${API_BASE}/trips/${selectedTrip.id}`, {
+        destination: updatedTrip.destination,
+        days: updatedTrip.days,
+        interests: updatedTrip.interests,
+        must_include: updatedTrip.must_include || "",
+        plan: updatedTrip.plan
+      });
+      setSelectedTrip(updatedTrip);
+      setEditingActivityIndex(null);
+      setEditingActivityText("");
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error updating activity:", err);
+      setError("Failed to update activity.");
+    }
+  }
+
+  async function handleDeleteActivity(activityIndex) {
+    if (!window.confirm("Are you sure you want to delete this activity?")) return;
+
+    const updatedTrip = { ...selectedTrip };
+    const itinerary = getDaysList();
+    const dayPlan = itinerary[activeDay];
+    if (dayPlan && Array.isArray(dayPlan.activities)) {
+      dayPlan.activities.splice(activityIndex, 1);
+    }
+
+    if (Array.isArray(updatedTrip.plan)) {
+      updatedTrip.plan = itinerary;
+    } else if (updatedTrip.plan.plan) {
+      updatedTrip.plan.plan = itinerary;
+    } else if (updatedTrip.plan.itinerary) {
+      updatedTrip.plan.itinerary = itinerary;
+    }
+
+    try {
+      await axios.put(`${API_BASE}/trips/${selectedTrip.id}`, {
+        destination: updatedTrip.destination,
+        days: updatedTrip.days,
+        interests: updatedTrip.interests,
+        must_include: updatedTrip.must_include || "",
+        plan: updatedTrip.plan
+      });
+      setSelectedTrip(updatedTrip);
+      setEditingActivityIndex(null);
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error deleting activity:", err);
+      setError("Failed to delete activity.");
+    }
+  }
+
+  async function handleAddCustomActivity() {
+    if (!newActivityText.trim()) return;
+
+    const updatedTrip = { ...selectedTrip };
+    const itinerary = getDaysList();
+    const dayPlan = itinerary[activeDay];
+    if (dayPlan) {
+      if (!Array.isArray(dayPlan.activities)) {
+        dayPlan.activities = [];
+      }
+      dayPlan.activities.push(newActivityText.trim());
+    }
+
+    if (Array.isArray(updatedTrip.plan)) {
+      updatedTrip.plan = itinerary;
+    } else if (updatedTrip.plan.plan) {
+      updatedTrip.plan.plan = itinerary;
+    } else if (updatedTrip.plan.itinerary) {
+      updatedTrip.plan.itinerary = itinerary;
+    }
+
+    try {
+      await axios.put(`${API_BASE}/trips/${selectedTrip.id}`, {
+        destination: updatedTrip.destination,
+        days: updatedTrip.days,
+        interests: updatedTrip.interests,
+        must_include: updatedTrip.must_include || "",
+        plan: updatedTrip.plan
+      });
+      setSelectedTrip(updatedTrip);
+      setNewActivityText("");
+      setIsAddingActivity(false);
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error adding activity:", err);
+      setError("Failed to add custom activity.");
+    }
+  }
+
+  async function handleSaveMetadata() {
+    if (!editDestination.trim() || !editDays || !editInterests.trim()) {
+      setError("Please fill out all fields.");
+      return;
+    }
+
+    const updatedTrip = {
+      ...selectedTrip,
+      destination: editDestination,
+      days: Number(editDays),
+      interests: editInterests,
+      must_include: editMustInclude
+    };
+
+    try {
+      await axios.put(`${API_BASE}/trips/${selectedTrip.id}`, {
+        destination: updatedTrip.destination,
+        days: updatedTrip.days,
+        interests: updatedTrip.interests,
+        must_include: updatedTrip.must_include || "",
+        plan: updatedTrip.plan
+      });
+      setSelectedTrip(updatedTrip);
+      setIsEditingMetadata(false);
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error saving details:", err);
+      setError("Failed to update trip details.");
+    }
+  }
+
+  async function handleRegeneratePlan() {
+    if (!editDestination.trim() || !editDays || !editInterests.trim()) {
+      setError("Please fill out all fields before regenerating.");
+      return;
+    }
+
+    setIsRegenerating(true);
+    setError(null);
+
+    try {
+      const res = await axios.post(`${API_BASE}/trips/${selectedTrip.id}/regenerate`, {
+        destination: editDestination,
+        days: Number(editDays),
+        interests: editInterests,
+        must_include: editMustInclude
+      });
+      setSelectedTrip(res.data);
+      setActiveDay(0);
+      setIsEditingMetadata(false);
+      await fetchTrips();
+    } catch (err) {
+      console.error("Error regenerating trip:", err);
+      const errMsg = err.response?.data?.detail || err.message || "Failed to regenerate trip";
+      setError(errMsg);
+    } finally {
+      setIsRegenerating(false);
     }
   }
 
@@ -208,6 +466,19 @@ function App() {
                 </div>
               </div>
 
+              <div className="input-group">
+                <label>Specific Places to Include (optional)</label>
+                <div className="input-wrapper">
+                  <span className="input-icon">🏙️</span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Fushimi Inari Shrine, Kinkaku-ji, Gion"
+                    value={mustInclude}
+                    onChange={(e) => setMustInclude(e.target.value)}
+                  />
+                </div>
+              </div>
+
               <button type="submit" className="submit-btn" disabled={loading}>
                 {loading ? (
                   <span className="loading-spinner-wrapper">
@@ -238,13 +509,94 @@ function App() {
           ) : selectedTrip ? (
             <div className="glass-card itinerary-card animate-fade-in">
               <div className="itinerary-header">
-                <div className="header-badge">🚀 Active Itinerary</div>
+                <div className="header-badge-row">
+                  <div className="header-badge">🚀 Active Itinerary</div>
+                  <button 
+                    className="edit-meta-btn"
+                    onClick={() => setIsEditingMetadata(!isEditingMetadata)}
+                  >
+                    ⚙️ Edit / Regenerate
+                  </button>
+                </div>
                 <h2>Explore {selectedTrip.destination}</h2>
                 <div className="itinerary-meta">
                   <span>⏱️ <strong>{selectedTrip.days}</strong> Days</span>
                   <span>🎨 Interests: <strong>{selectedTrip.interests}</strong></span>
+                  {selectedTrip.must_include && (
+                    <span>🏙️ Include: <strong>{selectedTrip.must_include}</strong></span>
+                  )}
                 </div>
               </div>
+
+              {isEditingMetadata && (
+                <div className="metadata-edit-form animate-slide-up">
+                  <h3>⚙️ Edit Journey Details</h3>
+                  <div className="input-group">
+                    <label>Destination</label>
+                    <input 
+                      type="text" 
+                      value={editDestination} 
+                      onChange={(e) => setEditDestination(e.target.value)} 
+                    />
+                  </div>
+                  <div className="input-group-row">
+                    <div className="input-group flex-1">
+                      <label>Duration (Days)</label>
+                      <input 
+                        type="number" 
+                        min="1"
+                        max="30"
+                        value={editDays} 
+                        onChange={(e) => setEditDays(e.target.value)} 
+                      />
+                    </div>
+                    <div className="input-group flex-2">
+                      <label>Interests</label>
+                      <input 
+                        type="text" 
+                        value={editInterests} 
+                        onChange={(e) => setEditInterests(e.target.value)} 
+                      />
+                    </div>
+                  </div>
+                  <div className="input-group">
+                    <label>Specific Places to Include</label>
+                    <input 
+                      type="text" 
+                      value={editMustInclude} 
+                      placeholder="e.g. Specific temples, parks, cafes"
+                      onChange={(e) => setEditMustInclude(e.target.value)} 
+                    />
+                  </div>
+                  <div className="edit-form-actions">
+                    <button 
+                      onClick={handleSaveMetadata}
+                      className="save-meta-btn"
+                      disabled={isRegenerating}
+                    >
+                      💾 Save Details Only
+                    </button>
+                    <button 
+                      onClick={handleRegeneratePlan}
+                      className="regenerate-btn"
+                      disabled={isRegenerating}
+                    >
+                      {isRegenerating ? (
+                        <>🧭 Regenerating Itinerary...</>
+                      ) : (
+                        <>🪄 Regenerate Itinerary</>
+                      )}
+                    </button>
+                    <button 
+                      onClick={() => setIsEditingMetadata(false)} 
+                      className="cancel-meta-btn"
+                      disabled={isRegenerating}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {daysList.length > 0 ? (
                 <div className="itinerary-body">
@@ -254,43 +606,186 @@ function App() {
                       <button
                         key={index}
                         className={`day-tab-btn ${activeDay === index ? "active" : ""}`}
-                        onClick={() => setActiveDay(index)}
+                        onClick={() => {
+                          setActiveDay(index);
+                          setEditingActivityIndex(null);
+                          setIsAddingActivity(false);
+                        }}
                       >
                         Day {d.day || index + 1}
                       </button>
                     ))}
                   </div>
 
-                  {/* Selected Day Content */}
-                  {activeDayPlan && (
-                    <div className="day-plan-details animate-slide-up">
-                      <div className="day-plan-title-bar">
-                        <h3>Day {activeDayPlan.day || activeDay + 1}: {activeDayPlan.city || selectedTrip.destination}</h3>
-                      </div>
-                      
-                      <div className="activities-timeline">
-                        {Array.isArray(activeDayPlan.activities) && activeDayPlan.activities.length > 0 ? (
-                          activeDayPlan.activities.map((activity, aIndex) => {
-                            const actText = typeof activity === "string" ? activity : JSON.stringify(activity);
-                            return (
-                              <div key={aIndex} className="activity-card-wrapper">
-                                <div className="timeline-node">
-                                  <div className="node-dot"></div>
-                                  {aIndex < activeDayPlan.activities.length - 1 && <div className="node-line"></div>}
+                  <div className="itinerary-content-split">
+                    {/* Selected Day Content (Left Column) */}
+                    {activeDayPlan && (
+                      <div className="day-plan-details itinerary-left-col animate-slide-up">
+                        <div className="day-plan-title-bar">
+                          <h3>Day {activeDayPlan.day || activeDay + 1}: {activeDayPlan.city || selectedTrip.destination}</h3>
+                        </div>
+                        
+                        <div className="activities-timeline">
+                          {Array.isArray(activeDayPlan.activities) && activeDayPlan.activities.length > 0 ? (
+                            activeDayPlan.activities.map((activity, aIndex) => {
+                              const actText = typeof activity === "string" ? activity : JSON.stringify(activity);
+                              const isEditingThisActivity = editingActivityIndex === aIndex;
+                              return (
+                                <div key={aIndex} className="activity-card-wrapper">
+                                  <div className="timeline-node">
+                                    <div className="node-dot"></div>
+                                    {(aIndex < activeDayPlan.activities.length - 1 || isAddingActivity) && <div className="node-line"></div>}
+                                  </div>
+                                  <div className="activity-card">
+                                    <div className="activity-card-header">
+                                      <span className="activity-number">Activity {aIndex + 1}</span>
+                                      {!isEditingThisActivity && (
+                                        <div className="activity-actions">
+                                          <button
+                                            onClick={() => {
+                                              setEditingActivityIndex(aIndex);
+                                              setEditingActivityText(actText);
+                                            }}
+                                            className="edit-act-btn"
+                                            title="Edit Activity"
+                                          >
+                                            ✏️
+                                          </button>
+                                          <button
+                                            onClick={() => handleDeleteActivity(aIndex)}
+                                            className="delete-act-btn"
+                                            title="Delete Activity"
+                                          >
+                                            🗑️
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                    
+                                    {isEditingThisActivity ? (
+                                      <div className="activity-edit-pane">
+                                        <textarea
+                                          value={editingActivityText}
+                                          onChange={(e) => setEditingActivityText(e.target.value)}
+                                          rows="2"
+                                          className="activity-edit-input"
+                                        />
+                                        <div className="activity-edit-buttons">
+                                          <button
+                                            onClick={() => handleSaveActivityEdit(aIndex)}
+                                            className="save-act-btn"
+                                          >
+                                            Save
+                                          </button>
+                                          <button
+                                            onClick={() => {
+                                              setEditingActivityIndex(null);
+                                              setEditingActivityText("");
+                                            }}
+                                            className="cancel-act-btn"
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <p>{actText}</p>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="activity-card">
-                                  <span className="activity-number">Activity {aIndex + 1}</span>
-                                  <p>{actText}</p>
+                              );
+                            })
+                          ) : (
+                            <p className="no-activities">Relax and explore the city at your own leisure today!</p>
+                          )}
+
+                          {/* Inline Adding Activity Form */}
+                          {isAddingActivity ? (
+                            <div className="activity-card-wrapper add-activity-wrapper">
+                              <div className="timeline-node">
+                                <div className="node-dot new-node-dot">📍</div>
+                              </div>
+                              <div className="activity-card add-activity-card">
+                                <span className="activity-number">New Custom Activity</span>
+                                <textarea
+                                  placeholder="E.g. Visit Kinkaku-ji golden temple, then walk to nearby zen garden"
+                                  value={newActivityText}
+                                  onChange={(e) => setNewActivityText(e.target.value)}
+                                  rows="2"
+                                  className="activity-edit-input"
+                                />
+                                <div className="activity-edit-buttons">
+                                  <button onClick={handleAddCustomActivity} className="save-act-btn">
+                                    Add Activity
+                                  </button>
+                                  <button onClick={() => { setIsAddingActivity(false); setNewActivityText(""); }} className="cancel-act-btn">
+                                    Cancel
+                                  </button>
                                 </div>
                               </div>
-                            );
-                          })
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setIsAddingActivity(true)}
+                              className="add-activity-trigger-btn"
+                            >
+                              ➕ Add Custom Place or Activity
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Recommendations Panel (Right Column) */}
+                    <div className="itinerary-right-col">
+                      <div className="recommendations-container">
+                        <h3>🏙️ Explore Local Highlights</h3>
+                        <p className="recs-subtitle">Curated places matching "{selectedTrip.interests}"</p>
+                        
+                        {recsLoading ? (
+                          <div className="recs-loading">
+                            <span className="recs-spinner"></span>
+                            <p>Scouting local spots...</p>
+                          </div>
+                        ) : recsError ? (
+                          <div className="recs-error">
+                            <p>⚠️ {recsError}</p>
+                            <button onClick={() => fetchRecommendations(selectedTrip.id)} className="retry-btn">Retry</button>
+                          </div>
+                        ) : recommendations.length === 0 ? (
+                          <p className="empty-message">No recommendations available for this destination.</p>
                         ) : (
-                          <p className="no-activities">Relax and explore the city at your own leisure today!</p>
+                          <div className="recs-list">
+                            {recommendations.map((rec, rIdx) => (
+                              <div key={rIdx} className="rec-card animate-slide-up" style={{ animationDelay: `${rIdx * 0.05}s` }}>
+                                <div className="rec-card-header">
+                                  <h4>{rec.name}</h4>
+                                  <span className="rec-tag">{rec.tag}</span>
+                                </div>
+                                <p className="rec-desc">{rec.description}</p>
+                                
+                                <div className="rec-add-section">
+                                  <label>➕ Add to day:</label>
+                                  <div className="rec-day-selector">
+                                    {daysList.map((d, dIdx) => (
+                                      <button
+                                        key={dIdx}
+                                        onClick={() => handleAddRecommendationToDay(rec, dIdx)}
+                                        className="rec-day-btn"
+                                        title={`Add to Day ${dIdx + 1}`}
+                                      >
+                                        Day {d.day || dIdx + 1}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
                     </div>
-                  )}
+                  </div>
                 </div>
               ) : (
                 <div className="malformed-warning">
